@@ -1,0 +1,1328 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>Live From Third Street</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    height: 100%; width: 100%;
+    overflow: hidden;
+    background: #0a0612;
+    font-family: 'Helvetica Neue', Arial, sans-serif;
+    user-select: none; -webkit-user-select: none;
+    touch-action: none;
+    position: fixed;
+  }
+  #stage {
+    position: absolute; inset: 0;
+    display: flex; align-items: center; justify-content: center;
+    background: radial-gradient(ellipse at center top, #3a1a4a 0%, #0a0612 70%), #0a0612;
+  }
+  #frame {
+    position: relative;
+    width: min(calc(100vw - 16px), calc((100vh - 16px) * 0.5625));
+    height: min(calc(100vh - 16px), calc((100vw - 16px) * 1.7778));
+    max-width: 480px; max-height: 854px;
+    border: 3px solid #3a2a5a;
+    border-radius: 14px;
+    box-shadow: 0 0 0 2px #1a0a2a, 0 0 40px rgba(180,80,200,0.3), inset 0 0 0 1px rgba(255,255,255,0.05);
+    overflow: hidden;
+    background: #000;
+  }
+  #game { display: block; width: 100%; height: 100%; image-rendering: pixelated; image-rendering: crisp-edges; }
+  #start-btn {
+    position: absolute;
+    left: 50%; bottom: 6%;
+    transform: translateX(-50%);
+    padding: 14px 32px;
+    background: linear-gradient(180deg, #2d8a3a 0%, #1a6a28 50%, #0d3a18 100%);
+    border: 3px solid #0a2a14;
+    border-radius: 8px;
+    color: #fff;
+    font-family: 'Helvetica Neue', Arial, sans-serif;
+    font-weight: 800;
+    font-size: 15px;
+    letter-spacing: 1.5px;
+    cursor: pointer;
+    box-shadow: 0 5px 0 #061a0a, 0 8px 24px rgba(60,200,100,0.4), inset 0 2px 0 rgba(255,255,255,0.3);
+    text-shadow: 1px 1px 0 rgba(0,0,0,0.5);
+    z-index: 20;
+    animation: pulse 1.4s ease-in-out infinite;
+  }
+  #start-btn:active {
+    transform: translateX(-50%) translateY(4px);
+    box-shadow: 0 1px 0 #061a0a, 0 3px 10px rgba(60,200,100,0.4), inset 0 2px 0 rgba(255,255,255,0.3);
+    animation: none;
+  }
+  @keyframes pulse {
+    0%, 100% { transform: translateX(-50%) scale(1); }
+    50% { transform: translateX(-50%) scale(1.05); }
+  }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="frame">
+    <canvas id="game"></canvas>
+    <button id="start-btn">START THE SHOW</button>
+  </div>
+</div>
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const frame = document.getElementById('frame');
+const startBtn = document.getElementById('start-btn');
+
+const VW = 360, VH = 640;
+let scale = 1;
+
+function resize() {
+  const r = frame.getBoundingClientRect();
+  canvas.width = Math.floor(r.width);
+  canvas.height = Math.floor(r.height);
+  const sx = canvas.width / VW, sy = canvas.height / VH;
+  scale = Math.min(sx, sy);
+  ctx.imageSmoothingEnabled = false;
+}
+window.addEventListener('resize', resize);
+setTimeout(resize, 0);
+resize();
+
+function offX() { return (canvas.width - VW * scale) / 2; }
+function offY() { return (canvas.height - VH * scale) / 2; }
+
+function px(x, y, w, h, color) {
+  ctx.fillStyle = color;
+  ctx.fillRect(
+    Math.floor(offX() + x * scale),
+    Math.floor(offY() + y * scale),
+    Math.ceil(w * scale),
+    Math.ceil(h * scale)
+  );
+}
+function pxA(x, y, w, h, color, alpha) {
+  ctx.globalAlpha = alpha;
+  px(x, y, w, h, color);
+  ctx.globalAlpha = 1;
+}
+
+// ============ INPUT ============
+const pointer = { x: 0, y: 0, down: false, justPressed: false, justReleased: false };
+function toVirtual(clientX, clientY) {
+  const r = canvas.getBoundingClientRect();
+  const cx = (clientX - r.left) * (canvas.width / r.width);
+  const cy = (clientY - r.top) * (canvas.height / r.height);
+  return { x: (cx - offX()) / scale, y: (cy - offY()) / scale };
+}
+function onDown(e) {
+  const t = e.touches ? e.touches[0] : e;
+  const v = toVirtual(t.clientX, t.clientY);
+  pointer.x = v.x; pointer.y = v.y;
+  pointer.down = true;
+  pointer.justPressed = true;
+  e.preventDefault();
+}
+function onMove(e) {
+  const t = e.touches ? e.touches[0] : e;
+  if (!t) return;
+  const v = toVirtual(t.clientX, t.clientY);
+  pointer.x = v.x; pointer.y = v.y;
+  e.preventDefault();
+}
+function onUp(e) {
+  pointer.down = false;
+  pointer.justReleased = true;
+  e.preventDefault();
+}
+canvas.addEventListener('mousedown', onDown);
+canvas.addEventListener('mousemove', onMove);
+canvas.addEventListener('mouseup', onUp);
+canvas.addEventListener('touchstart', onDown, { passive: false });
+canvas.addEventListener('touchmove', onMove, { passive: false });
+canvas.addEventListener('touchend', onUp, { passive: false });
+
+// ============ AUDIO ============
+let audioCtx = null, masterGain = null;
+let activeTracks = new Set();
+let loopStartTime = 0;
+const BPM = 95;
+const beatSec = 60 / BPM;
+const barSec = beatSec * 4;
+
+function initAudio() {
+  if (audioCtx) return;
+  try {
+    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    masterGain = audioCtx.createGain();
+    masterGain.gain.value = 0.5;
+    masterGain.connect(audioCtx.destination);
+  } catch(e) {}
+}
+
+function kickHit(time, vol) {
+  if (!audioCtx) return;
+  const osc = audioCtx.createOscillator();
+  const gain = audioCtx.createGain();
+  osc.type = 'sine';
+  osc.frequency.setValueAtTime(110, time);
+  osc.frequency.exponentialRampToValueAtTime(40, time + 0.1);
+  gain.gain.setValueAtTime(vol || 0.6, time);
+  gain.gain.exponentialRampToValueAtTime(0.001, time + 0.25);
+  osc.connect(gain); gain.connect(masterGain);
+  osc.start(time); osc.stop(time + 0.3);
+}
+
+function snareHit(time, vol) {
+  if (!audioCtx) return;
+  // Noise component
+  const bufSize = audioCtx.sampleRate * 0.2;
+  const buffer = audioCtx.createBuffer(1, bufSize, audioCtx.sampleRate);
+  const data = buffer.getChannelData(0);
+  for (let i = 0; i < bufSize; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / bufSize);
+  const src = audioCtx.createBufferSource();
+  src.buffer = buffer;
+  const noiseGain = audioCtx.createGain();
+  noiseGain.gain.setValueAtTime((vol || 0.5) * 0.7, time);
+  noiseGain.gain.exponentialRampToValueAtTime(0.001, time + 0.15);
+  const hp = audioCtx.createBiquadFilter();
+  hp.type = 'highpass'; hp.frequency.value = 1500;
+  src.connect(hp); hp.connect(noiseGain); noiseGain.connect(masterGain);
+  src.start(time); src.stop(time + 0.2);
+  // Tonal component
+  const osc = audioCtx.createOscillator();
+  const og = audioCtx.createGain();
+  osc.type = 'triangle';
+  osc.frequency.setValueAtTime(220, time);
+  osc.frequency.exponentialRampToValueAtTime(180, time + 0.05);
+  og.gain.setValueAtTime((vol || 0.5) * 0.3, time);
+  og.gain.exponentialRampToValueAtTime(0.001, time + 0.08);
+  osc.connect(og); og.connect(masterGain);
+  osc.start(time); osc.stop(time + 0.1);
+}
+
+function hatHit(time, vol, open) {
+  if (!audioCtx) return;
+  const dur = open ? 0.2 : 0.04;
+  const bufSize = audioCtx.sampleRate * dur;
+  const buffer = audioCtx.createBuffer(1, bufSize, audioCtx.sampleRate);
+  const data = buffer.getChannelData(0);
+  for (let i = 0; i < bufSize; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / bufSize);
+  const src = audioCtx.createBufferSource();
+  src.buffer = buffer;
+  const gain = audioCtx.createGain();
+  gain.gain.setValueAtTime(vol || 0.15, time);
+  gain.gain.exponentialRampToValueAtTime(0.001, time + dur);
+  const hp = audioCtx.createBiquadFilter();
+  hp.type = 'highpass'; hp.frequency.value = 7000;
+  src.connect(hp); hp.connect(gain); gain.connect(masterGain);
+  src.start(time); src.stop(time + dur + 0.05);
+}
+
+function tomHit(time, vol) {
+  if (!audioCtx) return;
+  const osc = audioCtx.createOscillator();
+  const gain = audioCtx.createGain();
+  osc.type = 'sine';
+  osc.frequency.setValueAtTime(140, time);
+  osc.frequency.exponentialRampToValueAtTime(70, time + 0.2);
+  gain.gain.setValueAtTime(vol || 0.4, time);
+  gain.gain.exponentialRampToValueAtTime(0.001, time + 0.35);
+  osc.connect(gain); gain.connect(masterGain);
+  osc.start(time); osc.stop(time + 0.4);
+}
+
+function crashHit(time, vol) {
+  if (!audioCtx) return;
+  const dur = 1.2;
+  const bufSize = audioCtx.sampleRate * dur;
+  const buffer = audioCtx.createBuffer(1, bufSize, audioCtx.sampleRate);
+  const data = buffer.getChannelData(0);
+  for (let i = 0; i < bufSize; i++) data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / bufSize, 2);
+  const src = audioCtx.createBufferSource();
+  src.buffer = buffer;
+  const gain = audioCtx.createGain();
+  gain.gain.setValueAtTime(vol || 0.2, time);
+  gain.gain.exponentialRampToValueAtTime(0.001, time + dur);
+  const hp = audioCtx.createBiquadFilter();
+  hp.type = 'highpass'; hp.frequency.value = 4000;
+  src.connect(hp); hp.connect(gain); gain.connect(masterGain);
+  src.start(time); src.stop(time + dur);
+}
+
+function keyChord(time, freqs, dur, vol, wave) {
+  if (!audioCtx) return;
+  freqs.forEach(f => {
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = wave || 'triangle';
+    osc.frequency.value = f;
+    gain.gain.setValueAtTime(0, time);
+    gain.gain.linearRampToValueAtTime(vol || 0.08, time + 0.01);
+    gain.gain.exponentialRampToValueAtTime(0.001, time + dur);
+    osc.connect(gain); gain.connect(masterGain);
+    osc.start(time); osc.stop(time + dur + 0.05);
+  });
+}
+
+function bassNote(time, freq, dur, vol) {
+  if (!audioCtx) return;
+  const osc = audioCtx.createOscillator();
+  const gain = audioCtx.createGain();
+  const filter = audioCtx.createBiquadFilter();
+  osc.type = 'sawtooth';
+  osc.frequency.value = freq;
+  filter.type = 'lowpass';
+  filter.frequency.setValueAtTime(800, time);
+  filter.frequency.exponentialRampToValueAtTime(200, time + dur);
+  gain.gain.setValueAtTime(vol || 0.15, time);
+  gain.gain.exponentialRampToValueAtTime(0.001, time + dur);
+  osc.connect(filter); filter.connect(gain); gain.connect(masterGain);
+  osc.start(time); osc.stop(time + dur + 0.05);
+}
+
+// G minor funky groove patterns
+// Kick: 1, 1.75, 3 (every bar)
+const kickPattern = [0, 1.75, 2.5, 3];
+// Snare on 2 and 4
+const snarePattern = [1, 3];
+// Hat on every eighth
+const hatPattern = [0, 0.5, 1, 1.5, 2, 2.5, 3, 3.5];
+// Tom: fill at end of every 4th bar
+const tomFill = [3.5, 3.75];
+// Chord stabs (big keyboard): Gm7, Cm7, F, Bb funky riff
+const keyPattern = [
+  { t: 0.5, freqs: [196, 233, 293, 349], dur: 0.3 },  // Gm7-ish
+  { t: 1.25, freqs: [196, 233, 293, 349], dur: 0.2 },
+  { t: 2.5, freqs: [174, 220, 261, 329], dur: 0.3 },  // F-like
+  { t: 3.25, freqs: [196, 233, 293, 349], dur: 0.3 }
+];
+// Bass line
+const bassPattern = [
+  { t: 0, f: 98, d: 0.4 },      // G
+  { t: 0.75, f: 98, d: 0.2 },
+  { t: 1, f: 130, d: 0.3 },     // C
+  { t: 2, f: 87, d: 0.4 },      // F
+  { t: 3, f: 117, d: 0.3 }      // Bb
+];
+
+let currentBar = 0;
+let scheduledUntil = 0;
+
+function scheduleLoop() {
+  if (!audioCtx) return;
+  const now = audioCtx.currentTime;
+  const lookAhead = 0.3;
+  while (scheduledUntil < now + lookAhead) {
+    const barStart = scheduledUntil;
+    if (activeTracks.has('kick')) {
+      kickPattern.forEach(beat => kickHit(barStart + beat * beatSec, 0.7));
+    }
+    if (activeTracks.has('snare')) {
+      snarePattern.forEach(beat => snareHit(barStart + beat * beatSec, 0.55));
+    }
+    if (activeTracks.has('hat')) {
+      hatPattern.forEach((beat, i) => hatHit(barStart + beat * beatSec, 0.12, i === 7));
+    }
+    if (activeTracks.has('tom') && currentBar % 4 === 3) {
+      tomFill.forEach(beat => tomHit(barStart + beat * beatSec, 0.5));
+    }
+    if (activeTracks.has('crash') && currentBar % 4 === 0) {
+      crashHit(barStart, 0.18);
+    }
+    if (activeTracks.has('bigKeys')) {
+      keyPattern.forEach(n => keyChord(barStart + n.t * beatSec, n.freqs, n.dur, 0.07, 'triangle'));
+    }
+    if (activeTracks.has('smallKeys')) {
+      bassPattern.forEach(n => bassNote(barStart + n.t * beatSec, n.f, n.d, 0.14));
+    }
+    scheduledUntil += barSec;
+    currentBar++;
+  }
+  // PA and mixer boost master gain
+  if (masterGain) {
+    let target = 0.5;
+    if (activeTracks.has('paLeft') || activeTracks.has('paRight')) target = 0.7;
+    if (activeTracks.has('mixer')) target = 0.9;
+    masterGain.gain.setTargetAtTime(target, audioCtx.currentTime, 0.3);
+  }
+}
+
+let audioScheduler = null;
+function startAudioLoop() {
+  if (!audioCtx) return;
+  if (audioCtx.state === 'suspended') audioCtx.resume();
+  scheduledUntil = audioCtx.currentTime + 0.1;
+  currentBar = 0;
+  if (audioScheduler) clearInterval(audioScheduler);
+  audioScheduler = setInterval(scheduleLoop, 50);
+}
+
+function stopAudioLoop() {
+  if (audioScheduler) { clearInterval(audioScheduler); audioScheduler = null; }
+  activeTracks.clear();
+}
+
+function playSfxTone(freq, dur, type, vol) {
+  if (!audioCtx) return;
+  const osc = audioCtx.createOscillator();
+  const gain = audioCtx.createGain();
+  osc.type = type || 'square';
+  osc.frequency.value = freq;
+  gain.gain.setValueAtTime(vol || 0.15, audioCtx.currentTime);
+  gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + dur);
+  osc.connect(gain); gain.connect(masterGain || audioCtx.destination);
+  osc.start(); osc.stop(audioCtx.currentTime + dur);
+}
+function sfxCorrect() { playSfxTone(660, 0.1, 'square', 0.15); setTimeout(() => playSfxTone(880, 0.12, 'square', 0.15), 80); }
+function sfxWrong() { playSfxTone(200, 0.2, 'sawtooth', 0.1); }
+
+// ============ STATE ============
+const state = {
+  screen: 'title',
+  t: 0,
+  placed: new Set(),
+  dragging: null,
+  bubbles: [], // floating speech bubbles
+  showOutlines: true,
+  nextStepIndex: 0
+};
+
+// Instruments: order matters for song progression
+const INSTRUMENTS = [
+  { id: 'kick',      name: 'KICK',        label: '1', targetX: 175, targetY: 470, w: 72, h: 72 },
+  { id: 'snare',     name: 'SNARE',       label: '2', targetX: 245, targetY: 415, w: 42, h: 32 },
+  { id: 'hat',       name: 'HI-HAT',      label: '3', targetX: 110, targetY: 410, w: 36, h: 50 },
+  { id: 'tom',       name: 'FLOOR TOM',   label: '4', targetX: 290, targetY: 445, w: 48, h: 54 },
+  { id: 'crash',     name: 'CYMBAL',      label: '5', targetX: 265, targetY: 370, w: 46, h: 12 },
+  { id: 'bigKeys',   name: 'BIG PIANO',   label: '6', targetX: 50,  targetY: 460, w: 100, h: 22 },
+  { id: 'smallKeys', name: 'SMALL KEYS',  label: '7', targetX: 60,  targetY: 430, w: 80, h: 18 },
+  { id: 'paLeft',    name: 'PA LEFT',     label: '8', targetX: 15,  targetY: 350, w: 30, h: 48 },
+  { id: 'paRight',   name: 'PA RIGHT',    label: '8', targetX: 315, targetY: 350, w: 30, h: 48 },
+  { id: 'mixer',     name: 'MIXER',       label: '9', targetX: 155, targetY: 545, w: 50, h: 32 }
+];
+
+// Scatter positions for items not yet placed
+const SCATTER = {
+  kick:      { x: 40,  y: 180 },
+  snare:     { x: 180, y: 160 },
+  hat:       { x: 270, y: 180 },
+  tom:       { x: 310, y: 230 },
+  crash:     { x: 70,  y: 240 },
+  bigKeys:   { x: 130, y: 220 },
+  smallKeys: { x: 220, y: 250 },
+  paLeft:    { x: 40,  y: 280 },
+  paRight:   { x: 300, y: 280 },
+  mixer:     { x: 180, y: 310 }
+};
+
+let itemPositions = {};
+function resetItems() {
+  state.placed.clear();
+  state.nextStepIndex = 0;
+  itemPositions = {};
+  for (const inst of INSTRUMENTS) {
+    itemPositions[inst.id] = { x: SCATTER[inst.id].x, y: SCATTER[inst.id].y };
+  }
+  state.bubbles = [];
+  state.dragging = null;
+}
+
+const ENCOURAGE = [
+  "IT'S OK!", "TRY AGAIN", "NO WORRIES", "KEEP GOING", "GOT THIS", "ALMOST"
+];
+const PRAISE = [
+  "NICE!", "THAT'S IT!", "LET'S GO!", "FIRE", "CLEAN", "YEAH!", "PERFECT"
+];
+
+function spawnBubble(x, y, text, good, who) {
+  state.bubbles.push({
+    x, y, text, good, who,
+    t: 0, life: 90,
+    vy: -0.4
+  });
+}
+
+// ============ DRAWING HELPERS ============
+function drawRoundedRect(x, y, w, h, color) {
+  px(x + 1, y, w - 2, h, color);
+  px(x, y + 1, w, h - 2, color);
+}
+
+function drawGradientBand(y, h, colorTop, colorBot) {
+  const steps = h;
+  for (let i = 0; i < steps; i++) {
+    const t = i / steps;
+    const c = lerpColor(colorTop, colorBot, t);
+    px(0, y + i, VW, 1, c);
+  }
+}
+
+function lerpColor(c1, c2, t) {
+  const a = hexToRgb(c1), b = hexToRgb(c2);
+  return `rgb(${Math.round(a.r + (b.r - a.r) * t)},${Math.round(a.g + (b.g - a.g) * t)},${Math.round(a.b + (b.b - a.b) * t)})`;
+}
+function hexToRgb(h) {
+  h = h.replace('#','');
+  return { r: parseInt(h.slice(0,2),16), g: parseInt(h.slice(2,4),16), b: parseInt(h.slice(4,6),16) };
+}
+
+// ============ TITLE SCREEN BG ============
+function drawTitleSky() {
+  // Phoenix sunset: deep purple -> magenta -> pink -> orange -> yellow
+  drawGradientBand(0, 80, '#1a0b3a', '#4a1a6a');
+  drawGradientBand(80, 60, '#4a1a6a', '#8a2a7a');
+  drawGradientBand(140, 50, '#8a2a7a', '#c8407a');
+  drawGradientBand(190, 40, '#c8407a', '#e8603a');
+  drawGradientBand(230, 35, '#e8603a', '#f8a040');
+  drawGradientBand(265, 30, '#f8a040', '#fad060');
+  drawGradientBand(295, 40, '#fad060', '#3a2040');
+  // Sun rays - glowing
+  const sunX = 180, sunY = 200;
+  for (let i = 0; i < 14; i++) {
+    const ang = (i / 14) * Math.PI * 2 + state.t * 0.003;
+    const len = 200;
+    ctx.save();
+    ctx.fillStyle = `rgba(255, 220, 140, 0.08)`;
+    const rx = offX() + sunX * scale;
+    const ry = offY() + sunY * scale;
+    ctx.translate(rx, ry);
+    ctx.rotate(ang);
+    ctx.fillRect(0, -4 * scale, len * scale, 8 * scale);
+    ctx.restore();
+  }
+  // Sun disc
+  for (let r = 32; r > 0; r -= 2) {
+    pxA(sunX - r, sunY - r, r*2, r*2, '#fff2a8', 0.06 + (32-r)*0.008);
+  }
+  px(sunX - 22, sunY - 22, 44, 44, '#ffe28a');
+  px(sunX - 18, sunY - 18, 36, 36, '#fff2c8');
+  // Stars twinkling
+  for (let i = 0; i < 25; i++) {
+    const sxp = (i * 43) % VW;
+    const syp = (i * 19) % 80;
+    if ((state.t / 8 + i) % 14 < 6) px(sxp, syp, 1, 1, '#fff');
+  }
+  // Distant mountains
+  drawSilhouetteMountains(270, '#2a0a3a');
+  drawSilhouetteMountains(285, '#1a052a');
+  // Illuminated downtown buildings
+  drawDowntown(340);
+  // Cactus silhouette
+  drawBigSaguaro(310, 380);
+  drawBigSaguaro(30, 400);
+}
+
+function drawSilhouetteMountains(y, color) {
+  const peaks = [0, 40, 90, 140, 200, 260, 320, 360];
+  const heights = [25, 45, 30, 55, 35, 48, 28, 40];
+  for (let i = 0; i < peaks.length - 1; i++) {
+    const x1 = peaks[i], x2 = peaks[i+1];
+    const h = heights[i];
+    for (let j = 0; j < h; j++) {
+      const w = Math.max(1, Math.floor((x2 - x1) * (1 - j / h)));
+      px(x1 + Math.floor(((x2 - x1) - w) / 2), y + h - j, w, 2, color);
+    }
+  }
+}
+
+function drawDowntown(baseY) {
+  const buildings = [
+    { x: 10, w: 22, h: 50, c: '#2a0a2a' },
+    { x: 34, w: 16, h: 35, c: '#1a0520' },
+    { x: 52, w: 26, h: 60, c: '#3a1540' },
+    { x: 80, w: 18, h: 40, c: '#2a0a2a' },
+    { x: 100, w: 24, h: 55, c: '#1a0520' },
+    { x: 126, w: 16, h: 38, c: '#3a1540' },
+    { x: 144, w: 20, h: 48, c: '#2a0a2a' },
+    { x: 166, w: 28, h: 70, c: '#1a0520' },
+    { x: 196, w: 16, h: 42, c: '#3a1540' },
+    { x: 214, w: 22, h: 55, c: '#2a0a2a' },
+    { x: 238, w: 18, h: 40, c: '#1a0520' },
+    { x: 258, w: 24, h: 50, c: '#3a1540' },
+    { x: 284, w: 16, h: 38, c: '#2a0a2a' },
+    { x: 302, w: 22, h: 52, c: '#1a0520' },
+    { x: 326, w: 20, h: 44, c: '#3a1540' }
+  ];
+  for (const b of buildings) {
+    px(b.x, baseY - b.h, b.w, b.h, b.c);
+    for (let wy = baseY - b.h + 4; wy < baseY - 4; wy += 5) {
+      for (let wx = b.x + 2; wx < b.x + b.w - 2; wx += 4) {
+        if ((wx + wy + state.t / 20) % 7 < 3) px(wx, wy, 1, 2, '#ffd26a');
+      }
+    }
+  }
+}
+
+function drawBigSaguaro(x, y) {
+  px(x, y, 8, 40, '#0a1a08');
+  px(x + 1, y, 6, 40, '#081408');
+  px(x - 5, y + 12, 4, 3, '#0a1a08');
+  px(x - 5, y + 6, 3, 8, '#0a1a08');
+  px(x + 8, y + 18, 4, 3, '#0a1a08');
+  px(x + 10, y + 8, 2, 11, '#0a1a08');
+  px(x + 3, y + 6, 1, 1, '#1a3a18');
+  px(x + 3, y + 16, 1, 1, '#1a3a18');
+  px(x + 3, y + 26, 1, 1, '#1a3a18');
+}
+
+// ============ CHARACTERS ============
+function drawKeyboardPlayer(x, y, t, playing, framelock) {
+  // Slim build, gray t-shirt, tan pants, white shoes, combover, sunglasses
+  const fr = framelock ? Math.floor(t / 8) % 4 : t;
+  const arm = playing ? (fr % 2 === 0 ? -2 : 2) : 0;
+  const bx = Math.floor(x), by = Math.floor(y);
+  // Shadow
+  pxA(bx - 14, by + 70, 36, 4, '#000', 0.25);
+  // Head
+  px(bx - 6, by, 12, 14, '#d8a87a'); // skin tone (hispanic)
+  px(bx - 7, by + 6, 1, 4, '#b88860');
+  px(bx + 6, by + 6, 1, 4, '#b88860');
+  // Hair - combover
+  px(bx - 6, by, 12, 3, '#1a0a08');
+  px(bx - 5, by - 1, 10, 1, '#1a0a08');
+  // Combover side sweep
+  px(bx - 6, by + 2, 3, 1, '#2a1508');
+  // Sunglasses (dark)
+  px(bx - 5, by + 5, 4, 2, '#0a0a0a');
+  px(bx + 1, by + 5, 4, 2, '#0a0a0a');
+  px(bx - 1, by + 5, 2, 1, '#0a0a0a');
+  // Small highlight in glasses
+  px(bx - 4, by + 5, 1, 1, '#4a4a6a');
+  px(bx + 2, by + 5, 1, 1, '#4a4a6a');
+  // Beard stubble
+  px(bx - 4, by + 10, 8, 1, '#3a2010');
+  px(bx - 2, by + 11, 4, 1, '#3a2010');
+  // Neck
+  px(bx - 3, by + 13, 6, 3, '#c89868');
+  // Gray t-shirt
+  px(bx - 12, by + 16, 24, 22, '#b8b8b8');
+  px(bx - 12, by + 16, 24, 2, '#d8d8d8'); // highlight
+  px(bx - 12, by + 36, 24, 2, '#989898'); // shadow
+  // Arms reaching to keyboard
+  px(bx - 15, by + 18, 3, 14 + arm, '#b8b8b8');
+  px(bx + 12, by + 18, 3, 14 - arm, '#b8b8b8');
+  // Hands
+  px(bx - 16, by + 30 + arm, 5, 4, '#d8a87a');
+  px(bx + 11, by + 30 - arm, 5, 4, '#d8a87a');
+  // Tan pants
+  px(bx - 10, by + 38, 20, 24, '#c8a868');
+  px(bx - 10, by + 38, 20, 2, '#e8c888');
+  // Leg separation
+  px(bx - 1, by + 40, 2, 22, '#9a7840');
+  // White shoes
+  px(bx - 11, by + 62, 9, 5, '#ffffff');
+  px(bx + 2, by + 62, 9, 5, '#ffffff');
+  px(bx - 11, by + 65, 9, 2, '#c8c8c8');
+  px(bx + 2, by + 65, 9, 2, '#c8c8c8');
+}
+
+function drawDrummer(x, y, t, playing, framelock) {
+  // Buff/bigger build, black cap, black tee, camo shorts, sneakers, beard
+  const fr = framelock ? Math.floor(t / 8) % 4 : t;
+  const stickL = playing ? (fr % 2 === 0 ? -4 : 2) : 0;
+  const stickR = playing ? (fr % 2 === 0 ? 2 : -4) : 0;
+  const bx = Math.floor(x), by = Math.floor(y);
+  // Shadow
+  pxA(bx - 16, by + 70, 40, 4, '#000', 0.25);
+  // Head
+  px(bx - 7, by + 2, 14, 13, '#6a4028'); // darker skin
+  px(bx - 8, by + 7, 1, 4, '#4a2818');
+  px(bx + 7, by + 7, 1, 4, '#4a2818');
+  // Beard (fuller)
+  px(bx - 6, by + 11, 12, 3, '#1a0a08');
+  px(bx - 4, by + 13, 8, 2, '#1a0a08');
+  // Cap - black with small logo
+  px(bx - 8, by, 16, 5, '#1a1a1a');
+  px(bx - 9, by + 3, 18, 3, '#1a1a1a'); // brim
+  px(bx - 1, by + 1, 3, 2, '#c83a3a'); // logo
+  // Eyes (dark)
+  px(bx - 4, by + 7, 2, 2, '#1a0a08');
+  px(bx + 2, by + 7, 2, 2, '#1a0a08');
+  // Mouth - focused
+  px(bx - 2, by + 11, 4, 1, '#3a1a10');
+  // Neck (thicker)
+  px(bx - 4, by + 14, 8, 3, '#5a3820');
+  // Black sleeveless tee - broader torso
+  px(bx - 15, by + 17, 30, 24, '#0f0f0f');
+  px(bx - 15, by + 17, 30, 2, '#2a2a2a');
+  px(bx - 15, by + 39, 30, 2, '#050505');
+  // Arm openings
+  px(bx - 15, by + 17, 3, 6, '#0a0a0a');
+  px(bx + 12, by + 17, 3, 6, '#0a0a0a');
+  // Biceps (buff) - darker skin
+  px(bx - 18, by + 22, 5, 10, '#6a4028');
+  px(bx + 13, by + 22, 5, 10, '#6a4028');
+  px(bx - 18, by + 22, 5, 2, '#8a5838'); // highlight
+  px(bx + 13, by + 22, 5, 2, '#8a5838');
+  // Forearms holding sticks
+  px(bx - 19, by + 30 + stickL, 3, 10, '#6a4028');
+  px(bx + 15, by + 30 + stickR, 3, 10, '#6a4028');
+  // Drumsticks
+  px(bx - 22, by + 28 + stickL, 2, 12, '#c89060');
+  px(bx + 17, by + 28 + stickR, 2, 12, '#c89060');
+  px(bx - 23, by + 26 + stickL, 4, 3, '#e8b078'); // tip
+  px(bx + 16, by + 26 + stickR, 4, 3, '#e8b078');
+  // Camo shorts
+  const camo = ['#4a5a2a', '#3a4a20', '#6a7a3a', '#2a3a1a'];
+  for (let py = 41; py < 62; py++) {
+    for (let pxp = -12; pxp < 12; pxp++) {
+      const cc = camo[(Math.abs(pxp) + py + Math.floor(pxp/3)) % 4];
+      px(bx + pxp, by + py, 1, 1, cc);
+    }
+  }
+  // Camo shadows
+  px(bx - 12, by + 41, 24, 1, '#2a3a1a');
+  px(bx - 12, by + 61, 24, 1, '#1a2a10');
+  // Sneakers (black w white sole)
+  px(bx - 13, by + 62, 10, 4, '#1a1a1a');
+  px(bx + 3, by + 62, 10, 4, '#1a1a1a');
+  px(bx - 13, by + 66, 10, 2, '#ffffff');
+  px(bx + 3, by + 66, 10, 2, '#ffffff');
+}
+
+// ============ INSTRUMENTS ============
+function drawKick(x, y) {
+  const bx = Math.floor(x), by = Math.floor(y);
+  // Green shell, round
+  px(bx + 8, by, 56, 72, '#5acc3a');
+  px(bx + 4, by + 4, 64, 64, '#5acc3a');
+  px(bx, by + 12, 72, 48, '#5acc3a');
+  // Highlight
+  px(bx + 4, by + 4, 64, 4, '#8aff6a');
+  px(bx + 8, by, 56, 2, '#8aff6a');
+  // Shadow
+  px(bx + 4, by + 64, 64, 4, '#2a8a1a');
+  px(bx, by + 56, 72, 4, '#3a9a2a');
+  // Batter head (front)
+  px(bx + 12, by + 10, 48, 52, '#1a1a1a');
+  px(bx + 14, by + 12, 44, 4, '#3a3a3a');
+  px(bx + 14, by + 58, 44, 2, '#0a0a0a');
+  // Lugs
+  for (let i = 0; i < 6; i++) {
+    const ang = (i / 6) * Math.PI * 2;
+    const lx = bx + 36 + Math.cos(ang) * 30;
+    const ly = by + 36 + Math.sin(ang) * 30;
+    px(lx - 2, ly - 2, 4, 4, '#c8c8c8');
+    px(lx - 1, ly - 1, 2, 2, '#ffffff');
+  }
+  // Pedal beater
+  px(bx + 34, by + 66, 4, 8, '#888');
+}
+
+function drawSnare(x, y) {
+  const bx = Math.floor(x), by = Math.floor(y);
+  px(bx, by, 42, 32, '#f0f0f0');
+  px(bx, by + 2, 42, 4, '#ffffff');
+  px(bx, by + 28, 42, 4, '#a8a8a8');
+  // Rim top/bottom
+  px(bx, by, 42, 3, '#2a2a2a');
+  px(bx, by + 29, 42, 3, '#2a2a2a');
+  // Shell striping
+  for (let i = 0; i < 5; i++) {
+    px(bx + 4 + i * 8, by + 4, 1, 24, '#c8c8c8');
+  }
+  // Stand (peek)
+  px(bx + 19, by + 32, 4, 4, '#888');
+}
+
+function drawHat(x, y) {
+  const bx = Math.floor(x), by = Math.floor(y);
+  // Top cymbal
+  px(bx, by, 36, 3, '#d8b040');
+  px(bx + 2, by + 3, 32, 2, '#b89030');
+  // Gap
+  px(bx + 4, by + 8, 28, 2, '#d8b040');
+  // Stand
+  px(bx + 16, by + 12, 3, 36, '#888');
+  px(bx + 10, by + 46, 16, 4, '#666');
+}
+
+function drawTom(x, y) {
+  const bx = Math.floor(x), by = Math.floor(y);
+  // Green shell
+  px(bx, by, 48, 48, '#5acc3a');
+  px(bx, by, 48, 3, '#8aff6a');
+  px(bx, by + 45, 48, 3, '#2a8a1a');
+  // Head
+  px(bx + 3, by + 3, 42, 4, '#f0f0f0');
+  // Rim
+  px(bx, by, 48, 4, '#2a2a2a');
+  // Lugs
+  for (let i = 0; i < 4; i++) {
+    px(bx + 4 + i * 10, by + 8, 4, 4, '#c8c8c8');
+  }
+  // Legs
+  px(bx - 2, by + 48, 3, 8, '#888');
+  px(bx + 46, by + 48, 3, 8, '#888');
+}
+
+function drawCrash(x, y) {
+  const bx = Math.floor(x), by = Math.floor(y);
+  // Cymbal oval
+  px(bx, by + 4, 46, 4, '#e8b840');
+  px(bx + 2, by + 2, 42, 2, '#f8d060');
+  px(bx + 2, by + 8, 42, 2, '#b88020');
+  px(bx + 4, by, 38, 2, '#f8d060');
+  px(bx + 4, by + 10, 38, 2, '#a87018');
+  // Center bell
+  px(bx + 20, by + 4, 6, 4, '#f8e080');
+  // Stand peek
+  px(bx + 22, by + 12, 2, 6, '#888');
+}
+
+function drawBigPiano(x, y) {
+  const bx = Math.floor(x), by = Math.floor(y);
+  // Body
+  px(bx, by, 100, 22, '#0f0f0f');
+  px(bx, by, 100, 2, '#2a2a2a');
+  px(bx, by + 20, 100, 2, '#050505');
+  // Keys
+  px(bx + 6, by + 6, 88, 12, '#ffffff');
+  for (let i = 0; i < 11; i++) {
+    px(bx + 6 + i * 8, by + 6, 1, 12, '#2a2a2a');
+  }
+  // Black keys
+  const blackPattern = [0, 1, 3, 4, 5];
+  for (let oct = 0; oct < 2; oct++) {
+    blackPattern.forEach(k => {
+      px(bx + 10 + oct * 40 + k * 8, by + 6, 4, 7, '#0a0a0a');
+    });
+  }
+  // Label KAWAI
+  px(bx + 4, by + 2, 16, 2, '#3a3a3a');
+  // Stand legs
+  px(bx + 8, by + 22, 3, 10, '#2a2a2a');
+  px(bx + 88, by + 22, 3, 10, '#2a2a2a');
+}
+
+function drawSmallPiano(x, y) {
+  const bx = Math.floor(x), by = Math.floor(y);
+  px(bx, by, 80, 18, '#4a4a4a');
+  px(bx, by, 80, 2, '#6a6a6a');
+  px(bx, by + 16, 80, 2, '#2a2a2a');
+  // Keys
+  px(bx + 4, by + 4, 72, 10, '#ffffff');
+  for (let i = 0; i < 9; i++) {
+    px(bx + 4 + i * 8, by + 4, 1, 10, '#2a2a2a');
+  }
+  const blackPattern = [0, 1, 3, 4, 5];
+  for (let oct = 0; oct < 2; oct++) {
+    blackPattern.forEach(k => {
+      px(bx + 7 + oct * 32 + k * 6, by + 4, 3, 6, '#0a0a0a');
+    });
+  }
+}
+
+function drawPA(x, y) {
+  const bx = Math.floor(x), by = Math.floor(y);
+  px(bx, by, 30, 48, '#1a1a1a');
+  px(bx, by, 30, 3, '#3a3a3a');
+  px(bx, by + 45, 30, 3, '#0a0a0a');
+  // Woofer (big)
+  px(bx + 4, by + 18, 22, 22, '#0a0a0a');
+  for (let r = 10; r > 2; r -= 2) {
+    pxA(bx + 15 - r, by + 29 - r, r * 2, r * 2, '#2a2a2a', 0.6);
+  }
+  px(bx + 13, by + 27, 4, 4, '#3a3a3a');
+  // Tweeter (small top)
+  px(bx + 10, by + 5, 10, 8, '#0a0a0a');
+  px(bx + 13, by + 7, 4, 4, '#2a2a2a');
+  // Handle indent
+  px(bx + 4, by + 42, 22, 2, '#2a2a2a');
+}
+
+function drawMixer(x, y) {
+  const bx = Math.floor(x), by = Math.floor(y);
+  px(bx, by, 50, 32, '#2a2a2a');
+  px(bx, by, 50, 3, '#4a4a4a');
+  px(bx, by + 29, 50, 3, '#1a1a1a');
+  // Faders
+  for (let i = 0; i < 6; i++) {
+    px(bx + 4 + i * 7, by + 6, 2, 18, '#0a0a0a');
+    px(bx + 3 + i * 7, by + 10 + (i % 3) * 3, 4, 3, '#e8e8e8');
+  }
+  // Knobs row
+  for (let i = 0; i < 4; i++) {
+    px(bx + 6 + i * 11, by + 26, 3, 3, '#c83a3a');
+  }
+  // LED
+  px(bx + 44, by + 4, 2, 2, state.placed.has('mixer') ? '#4aff4a' : '#4a0a0a');
+}
+
+const DRAW_FUNCS = {
+  kick: drawKick,
+  snare: drawSnare,
+  hat: drawHat,
+  tom: drawTom,
+  crash: drawCrash,
+  bigKeys: drawBigPiano,
+  smallKeys: drawSmallPiano,
+  paLeft: drawPA,
+  paRight: drawPA,
+  mixer: drawMixer
+};
+
+// ============ PHOENIX CENTER BUILDING ============
+function drawPhoenixCenter(baseY) {
+  // Brick body
+  px(60, baseY - 90, 240, 90, '#8a3a1a');
+  // Brick texture
+  for (let y = baseY - 88; y < baseY - 2; y += 4) {
+    for (let x = 62; x < 298; x += 8) {
+      const offset = (y / 4) % 2 === 0 ? 0 : 4;
+      px(x + offset, y, 6, 3, '#6a2818');
+      px(x + offset, y, 6, 1, '#a85a38');
+    }
+  }
+  // Pediment (triangle top)
+  for (let i = 0; i < 22; i++) {
+    px(100 + i * 3, baseY - 112 + i, 160 - i * 6, 2, '#e8d8c8');
+  }
+  px(80, baseY - 90, 200, 6, '#e8d8c8');
+  px(80, baseY - 94, 200, 4, '#c8b8a8');
+  // Marquee banner
+  px(100, baseY - 88, 160, 14, '#f0e0d0');
+  px(100, baseY - 88, 160, 2, '#4a9ada');
+  px(100, baseY - 76, 160, 2, '#4a9ada');
+  // Rainbow stripe
+  const rainbow = ['#e83a3a','#e89a3a','#e8d83a','#3ac83a','#3a8aea','#9a3aea'];
+  for (let i = 0; i < 6; i++) {
+    px(108 + i * 4, baseY - 87, 3, 2, rainbow[i]);
+  }
+  // Building name
+  ctx.save();
+  const fontSize = Math.max(6, Math.floor(7 * scale));
+  ctx.font = `800 ${fontSize}px Helvetica, Arial, sans-serif`;
+  ctx.fillStyle = '#1a1a2a';
+  ctx.textBaseline = 'top';
+  ctx.textAlign = 'center';
+  ctx.fillText('PHOENIX CENTER', offX() + 180 * scale, offY() + (baseY - 84) * scale);
+  ctx.fillText('FOR THE ARTS', offX() + 180 * scale, offY() + (baseY - 84 + fontSize + 1) * scale);
+  ctx.textAlign = 'left';
+  ctx.restore();
+  // Columns
+  for (let i = 0; i < 4; i++) {
+    const colX = 96 + i * 54;
+    px(colX, baseY - 68, 12, 68, '#d8c8b8');
+    px(colX, baseY - 68, 12, 3, '#e8d8c8');
+    px(colX, baseY - 3, 12, 3, '#a89888');
+    // Column fluting
+    for (let j = 0; j < 3; j++) {
+      px(colX + 3 + j * 3, baseY - 65, 1, 62, '#a89888');
+    }
+  }
+  // Arched door
+  px(170, baseY - 40, 40, 40, '#2a1a10');
+  for (let i = 0; i < 10; i++) {
+    px(175 - i, baseY - 40 + i, 50 + i * 2, 1, '#2a1a10');
+  }
+  px(188, baseY - 26, 4, 26, '#c8a858');
+  // Windows flanking door
+  px(120, baseY - 50, 18, 30, '#4a7aaa');
+  px(120, baseY - 50, 18, 2, '#6a9aca');
+  px(222, baseY - 50, 18, 30, '#4a7aaa');
+  px(222, baseY - 50, 18, 2, '#6a9aca');
+  // Window panes
+  px(128, baseY - 50, 2, 30, '#2a4a7a');
+  px(230, baseY - 50, 2, 30, '#2a4a7a');
+}
+
+// ============ TITLE SCREEN ============
+function drawTitle() {
+  state.t++;
+  // Sky
+  drawTitleSky();
+  // Ground/pavement
+  drawGradientBand(410, 230, '#3a2a4a', '#1a0a2a');
+  // Scene: the two musicians playing outdoors
+  // Phoenix building in back
+  drawPhoenixCenter(420);
+  // Choppy frame lock for low-fps feel
+  const fr = state.t;
+  drawKeyboardPlayer(90, 440, fr, true, true);
+  drawDrummer(270, 438, fr, true, true);
+  // Their instruments between/around them - small preview
+  // Keyboard stack in front of keyboardist
+  px(50, 488, 100, 16, '#1a1a1a');
+  px(54, 492, 92, 8, '#fff');
+  for (let i = 0; i < 11; i++) px(54 + i*8, 492, 1, 8, '#2a2a2a');
+  px(60, 476, 80, 12, '#4a4a4a');
+  px(64, 480, 72, 6, '#fff');
+  for (let i = 0; i < 9; i++) px(64 + i*8, 480, 1, 6, '#2a2a2a');
+  // Drum kit in front of drummer
+  px(240, 500, 44, 44, '#5acc3a');
+  px(242, 502, 40, 40, '#8aff6a');
+  px(250, 508, 24, 24, '#1a1a1a');
+  // Snare
+  px(295, 485, 28, 20, '#f0f0f0');
+  px(295, 485, 28, 3, '#2a2a2a');
+  // Cymbal above
+  px(290, 470, 36, 3, '#d8b040');
+
+  // TITLE BANNER - "LIVE FROM" in brush script style
+  ctx.save();
+  const liveSize = Math.max(26, Math.floor(54 * scale));
+  ctx.font = `italic 900 ${liveSize}px "Brush Script MT", "Segoe Script", cursive`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  // Shadow
+  ctx.fillStyle = 'rgba(0,0,0,0.6)';
+  ctx.fillText('Live From', offX() + 180 * scale + 3, offY() + 90 * scale + 3);
+  // White brush
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText('Live From', offX() + 180 * scale, offY() + 90 * scale);
+  ctx.restore();
+
+  // STREET SIGN with glowing motion
+  const glowPulse = Math.sin(state.t * 0.08) * 0.3 + 0.7;
+  // Outer glow
+  for (let g = 8; g > 0; g -= 2) {
+    pxA(60 - g, 130 - g, 240 + g * 2, 70 + g * 2, '#4aff7a', 0.05 * glowPulse);
+  }
+  // Sign body
+  px(60, 130, 240, 70, '#1a6028');
+  // Weathered/scuffed texture
+  for (let i = 0; i < 40; i++) {
+    const rx = 60 + (i * 37) % 240;
+    const ry = 130 + (i * 13) % 70;
+    pxA(rx, ry, 2, 1, '#0a4018', 0.4);
+  }
+  for (let i = 0; i < 30; i++) {
+    const rx = 60 + (i * 43) % 240;
+    const ry = 130 + (i * 19) % 70;
+    pxA(rx, ry, 1, 1, '#5a9a4a', 0.3);
+  }
+  // White border
+  px(66, 136, 228, 3, '#ffffff');
+  px(66, 191, 228, 3, '#ffffff');
+  px(66, 136, 3, 58, '#ffffff');
+  px(291, 136, 3, 58, '#ffffff');
+  // Post
+  px(175, 200, 10, 40, '#888');
+  px(177, 200, 6, 40, '#666');
+  px(176, 202, 2, 38, '#aaa');
+  // Bolts
+  px(72, 142, 3, 3, '#c8c8c8');
+  px(285, 142, 3, 3, '#c8c8c8');
+  px(72, 185, 3, 3, '#c8c8c8');
+  px(285, 185, 3, 3, '#c8c8c8');
+  // "THIRD STREET" bold text
+  ctx.save();
+  const streetSize = Math.max(14, Math.floor(30 * scale));
+  ctx.font = `900 ${streetSize}px "Helvetica Neue", "Arial Black", sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.letterSpacing = '2px';
+  // Glow behind
+  ctx.shadowColor = '#8aff8a';
+  ctx.shadowBlur = 12 * scale * glowPulse;
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText('THIRD STREET', offX() + 180 * scale, offY() + 165 * scale);
+  ctx.shadowBlur = 0;
+  ctx.restore();
+
+  // Subtitle "TAP START TO LOAD IN"
+  ctx.save();
+  const subSize = Math.max(9, Math.floor(11 * scale));
+  ctx.font = `700 ${subSize}px "Helvetica Neue", Arial, sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.fillStyle = 'rgba(0,0,0,0.6)';
+  ctx.fillText('A SOUNDCHECK STORY', offX() + 180 * scale + 2, offY() + 610 * scale + 2);
+  ctx.fillStyle = '#fad060';
+  ctx.fillText('A SOUNDCHECK STORY', offX() + 180 * scale, offY() + 610 * scale);
+  ctx.restore();
+}
+
+// ============ GAME SCREEN ============
+function drawStageBackground() {
+  // Warm sky - daytime Phoenix
+  drawGradientBand(0, 70, '#4a8aca', '#7abada');
+  drawGradientBand(70, 50, '#7abada', '#c8dae8');
+  drawGradientBand(120, 40, '#c8dae8', '#f8d8a8');
+  // Clouds
+  for (let i = 0; i < 3; i++) {
+    const cx = (i * 130 + state.t * 0.1) % (VW + 40) - 20;
+    const cy = 30 + i * 25;
+    drawCloud(cx, cy);
+  }
+  // Phoenix building
+  drawPhoenixCenter(165);
+  // Palm trees flanking
+  drawPalmTree(20, 165);
+  drawPalmTree(330, 160);
+  // Ground plaza
+  drawGradientBand(160, 480, '#c8a878', '#8a6848');
+  // Tile lines
+  for (let y = 180; y < 640; y += 30) {
+    pxA(0, y, VW, 1, '#5a3a20', 0.3);
+  }
+  for (let x = 0; x < VW; x += 40) {
+    pxA(x, 160, 1, 480, '#5a3a20', 0.3);
+  }
+}
+
+function drawCloud(x, y) {
+  px(x + 3, y, 14, 5, '#ffffff');
+  px(x, y + 3, 20, 5, '#ffffff');
+  px(x + 3, y + 8, 14, 3, '#e8e8f8');
+}
+
+function drawPalmTree(x, y) {
+  // Trunk
+  px(x, y - 80, 6, 80, '#6a3818');
+  for (let i = 0; i < 8; i++) {
+    px(x, y - 75 + i * 10, 6, 2, '#4a2810');
+  }
+  // Fronds
+  px(x - 4, y - 84, 14, 2, '#2a6a28');
+  px(x - 8, y - 82, 22, 2, '#2a6a28');
+  px(x - 10, y - 80, 26, 2, '#2a6a28');
+  // Drooping fronds
+  px(x - 12, y - 78, 4, 8, '#3a7a38');
+  px(x + 14, y - 78, 4, 8, '#3a7a38');
+  px(x - 8, y - 86, 4, 6, '#3a7a38');
+  px(x + 10, y - 86, 4, 6, '#3a7a38');
+  // Crown
+  px(x - 2, y - 90, 10, 6, '#4a8a38');
+}
+
+function drawStage() {
+  drawStageBackground();
+
+  // Instruction banner
+  ctx.save();
+  pxA(0, 0, VW, 36, '#000', 0.6);
+  ctx.font = `800 ${Math.max(10, Math.floor(13 * scale))}px "Helvetica Neue", Arial, sans-serif`;
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#fad060';
+  const nextInst = INSTRUMENTS[state.nextStepIndex];
+  const msg = nextInst ? `LOAD IN: ${nextInst.name} (${nextInst.label})` : 'ROCK ON! 🎵';
+  ctx.fillText(msg, offX() + VW/2 * scale, offY() + 12 * scale);
+  ctx.font = `600 ${Math.max(8, Math.floor(10 * scale))}px "Helvetica Neue", Arial, sans-serif`;
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText('DRAG EACH PIECE TO ITS SPOT', offX() + VW/2 * scale, offY() + 26 * scale);
+  ctx.restore();
+
+  // Faint outlines for next-few unplaced items
+  for (let i = state.nextStepIndex; i < Math.min(state.nextStepIndex + 2, INSTRUMENTS.length); i++) {
+    const inst = INSTRUMENTS[i];
+    if (state.placed.has(inst.id)) continue;
+    const pulse = 0.25 + Math.sin(state.t * 0.1 + i) * 0.1;
+    // Draw a faint version of the instrument at its target
+    ctx.globalAlpha = pulse;
+    DRAW_FUNCS[inst.id](inst.targetX, inst.targetY);
+    ctx.globalAlpha = 1;
+    // Label
+    ctx.save();
+    ctx.font = `900 ${Math.max(10, Math.floor(14 * scale))}px "Helvetica Neue", Arial, sans-serif`;
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = `rgba(250, 208, 96, ${pulse + 0.4})`;
+    ctx.strokeStyle = '#000';
+    ctx.lineWidth = 3 * scale;
+    const lx = offX() + (inst.targetX + inst.w/2) * scale;
+    const ly = offY() + (inst.targetY + inst.h/2) * scale;
+    ctx.strokeText(inst.label, lx, ly);
+    ctx.fillText(inst.label, lx, ly);
+    ctx.restore();
+  }
+
+  // Draw placed instruments
+  for (const id of state.placed) {
+    const inst = INSTRUMENTS.find(i => i.id === id);
+    DRAW_FUNCS[id](inst.targetX, inst.targetY);
+  }
+
+  // Musicians (appear faded until their instrument is placed)
+  const keysReady = state.placed.has('bigKeys') || state.placed.has('smallKeys');
+  const drumsReady = state.placed.has('kick') || state.placed.has('snare');
+  ctx.globalAlpha = keysReady ? 1 : 0.4;
+  drawKeyboardPlayer(100, 370, state.t, keysReady, true);
+  ctx.globalAlpha = drumsReady ? 1 : 0.4;
+  drawDrummer(260, 370, state.t, drumsReady, true);
+  ctx.globalAlpha = 1;
+
+  // Scattered (unplaced, not being dragged) items
+  for (const inst of INSTRUMENTS) {
+    if (state.placed.has(inst.id)) continue;
+    if (state.dragging && state.dragging.id === inst.id) continue;
+    const pos = itemPositions[inst.id];
+    const wobble = Math.sin(state.t * 0.08 + inst.targetX) * 1;
+    // Glowing hint for the "next" item
+    if (inst.id === INSTRUMENTS[state.nextStepIndex]?.id) {
+      const glow = 0.3 + Math.sin(state.t * 0.15) * 0.2;
+      for (let g = 10; g > 0; g -= 2) {
+        pxA(pos.x - g, pos.y - g + wobble, inst.w + g * 2, inst.h + g * 2, '#fad060', glow * 0.08);
+      }
+    }
+    DRAW_FUNCS[inst.id](pos.x, pos.y + wobble);
+  }
+
+  // Dragging item on top
+  if (state.dragging) {
+    const inst = INSTRUMENTS.find(i => i.id === state.dragging.id);
+    const dx = pointer.x - inst.w/2;
+    const dy = pointer.y - inst.h/2;
+    // Shadow
+    pxA(dx + 4, dy + inst.h + 2, inst.w, 4, '#000', 0.3);
+    DRAW_FUNCS[inst.id](dx, dy);
+  }
+
+  // Speech bubbles
+  for (const b of state.bubbles) {
+    b.t++;
+    b.y += b.vy;
+    const alpha = b.t < 20 ? b.t / 20 : b.t > b.life - 20 ? (b.life - b.t) / 20 : 1;
+    drawSpeechBubble(b.x, b.y, b.text, b.good, b.who, alpha);
+  }
+  state.bubbles = state.bubbles.filter(b => b.t < b.life);
+
+  // Progress bar
+  const progress = state.placed.size / INSTRUMENTS.length;
+  pxA(20, VH - 60, VW - 40, 8, '#000', 0.4);
+  px(22, VH - 58, (VW - 44) * progress, 4, '#4aff6a');
+  ctx.save();
+  ctx.font = `700 ${Math.max(8, Math.floor(10 * scale))}px "Helvetica Neue", Arial, sans-serif`;
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#fff';
+  ctx.fillText(`${state.placed.size} / ${INSTRUMENTS.length}`, offX() + VW/2 * scale, offY() + (VH - 48) * scale);
+  ctx.restore();
+}
+
+function drawSpeechBubble(x, y, text, good, who, alpha) {
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  const bgColor = good ? '#4aff6a' : '#ffd560';
+  const fgColor = '#1a1a2a';
+  const fontSize = Math.max(8, Math.floor(11 * scale));
+  ctx.font = `800 ${fontSize}px "Helvetica Neue", Arial, sans-serif`;
+  const metrics = ctx.measureText(text);
+  const textW = metrics.width / scale;
+  const w = Math.ceil(textW + 16);
+  const h = 20;
+  px(x - w/2, y, w, h, bgColor);
+  px(x - w/2 - 1, y + 2, 1, h - 4, bgColor);
+  px(x + w/2, y + 2, 1, h - 4, bgColor);
+  px(x - w/2 + 2, y - 1, w - 4, 1, bgColor);
+  px(x - w/2 + 2, y + h, w - 4, 1, bgColor);
+  // Outline
+  px(x - w/2, y, w, 1, '#1a1a2a');
+  px(x - w/2, y + h - 1, w, 1, '#1a1a2a');
+  // Tail
+  px(x - 2, y + h, 4, 2, bgColor);
+  px(x - 1, y + h + 2, 2, 2, bgColor);
+  // Text
+  ctx.fillStyle = fgColor;
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'center';
+  ctx.fillText(text, offX() + x * scale, offY() + (y + h/2) * scale);
+  ctx.restore();
+}
+
+// ============ DRAG LOGIC ============
+function isOverItem(px, py, inst, pos) {
+  return px >= pos.x - 8 && px <= pos.x + inst.w + 8 &&
+         py >= pos.y - 8 && py <= pos.y + inst.h + 8;
+}
+
+function distanceToTarget(inst, pos) {
+  const cx = pos.x + inst.w/2;
+  const cy = pos.y + inst.h/2;
+  const tx = inst.targetX + inst.w/2;
+  const ty = inst.targetY + inst.h/2;
+  return Math.hypot(cx - tx, cy - ty);
+}
+
+function updateGame() {
+  state.t++;
+  // Start drag
+  if (pointer.justPressed && !state.dragging) {
+    // Check items in reverse order so items on top get picked first
+    for (let i = INSTRUMENTS.length - 1; i >= 0; i--) {
+      const inst = INSTRUMENTS[i];
+      if (state.placed.has(inst.id)) continue;
+      const pos = itemPositions[inst.id];
+      if (isOverItem(pointer.x, pointer.y, inst, pos)) {
+        state.dragging = { id: inst.id };
+        break;
+      }
+    }
+  }
+  // Release drag
+  if (pointer.justReleased && state.dragging) {
+    const inst = INSTRUMENTS.find(i => i.id === state.dragging.id);
+    const releasePos = { x: pointer.x - inst.w/2, y: pointer.y - inst.h/2 };
+    const dist = distanceToTarget(inst, releasePos);
+    const correctOrder = inst.id === INSTRUMENTS[state.nextStepIndex]?.id;
+
+    if (dist < 40 && correctOrder) {
+      // Correct placement!
+      state.placed.add(inst.id);
+      itemPositions[inst.id] = { x: inst.targetX, y: inst.targetY };
+      state.nextStepIndex++;
+      // Activate audio track
+      activeTracks.add(inst.id);
+      sfxCorrect();
+      // Start audio loop on first successful placement
+      if (state.placed.size === 1) startAudioLoop();
+      // Praise bubble alternating between musicians
+      const praise = PRAISE[Math.floor(Math.random() * PRAISE.length)];
+      const fromKeys = ['bigKeys','smallKeys'].includes(inst.id);
+      const bubbleX = fromKeys ? 260 : 100;
+      spawnBubble(bubbleX, 340, praise, true, fromKeys ? 'drummer' : 'keys');
+    } else if (dist < 40 && !correctOrder) {
+      // Near correct slot but wrong order
+      const enc = ENCOURAGE[Math.floor(Math.random() * ENCOURAGE.length)];
+      itemPositions[inst.id] = { x: SCATTER[inst.id].x, y: SCATTER[inst.id].y };
+      sfxWrong();
+      spawnBubble(180, 340, enc, false, 'both');
+    } else {
+      // Snap back to scatter
+      itemPositions[inst.id] = { x: SCATTER[inst.id].x, y: SCATTER[inst.id].y };
+    }
+    state.dragging = null;
+  }
+  pointer.justPressed = false;
+  pointer.justReleased = false;
+}
+
+// ============ SCREEN SWITCHING ============
+startBtn.addEventListener('click', () => {
+  initAudio();
+  if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+  resetItems();
+  state.screen = 'play';
+  startBtn.style.display = 'none';
+});
+
+canvas.addEventListener('dblclick', () => {
+  if (state.screen === 'play' && state.placed.size === INSTRUMENTS.length) {
+    state.screen = 'title';
+    startBtn.style.display = '';
+    stopAudioLoop();
+  }
+});
+
+// ============ LOOP ============
+function render() {
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  if (state.screen === 'title') drawTitle();
+  else if (state.screen === 'play') drawStage();
+}
+
+function loop() {
+  if (state.screen === 'play') updateGame();
+  else state.t++;
+  render();
+  requestAnimationFrame(loop);
+}
+loop();
+</script>
+</body>
+</html>
